@@ -1,0 +1,15 @@
+[project]
+name = "sepagen-gui"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "futils",
+    "sepasurfer",
+    "tkcalendar>=1.6.1",
+]
+
+[tool.uv.sources]
+sepasurfer = { git = "https://github.com/Teagum/sepasurfer"}
+futils = { git = "https://github.com/fvdsr/futils.git", tag = "v0.1.1" }
