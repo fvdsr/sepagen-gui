@@ -1,0 +1,65 @@
+# Builds the double-clickable SepaGen.app for macOS, checks it with its smoke
+# test and uploads it as a workflow artifact. For a tag v*, the app is also
+# attached to a GitHub release of that tag.
+#
+# Run it by hand under Actions → App → Run workflow, or push a tag:
+#   git tag v0.1.0 && git push origin v0.1.0
+
+name: App
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.14"
+
+      - name: Install
+        run: uv sync --group build
+
+      - name: Build the app
+        run: uv run --group build pyinstaller packaging/sepagen.spec --noconfirm
+
+      - name: Smoke test and pack
+        run: |
+          status=0
+          dist/SepaGen.app/Contents/MacOS/SepaGen --smoke-test smoke || status=$?
+          cat smoke/smoke-test.log
+          test "$status" -eq 0
+          ditto -c -k --keepParent dist/SepaGen.app SepaGen-macOS.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SepaGen-macOS.zip
+          path: SepaGen-macOS.zip
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: apps
+          merge-multiple: true
+
+      - name: Attach the app to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" apps/*.zip \
+            --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes

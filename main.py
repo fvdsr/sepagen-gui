@@ -1,5 +1,5 @@
 import tkinter as tk
-from tkinter import filedialog, ttk
+from tkinter import filedialog, messagebox, ttk
 import pandas as pd
 
 from datetime import datetime, date
@@ -14,7 +14,7 @@ from futils.utils import sepa_from_file
 def _setup_tcl():
     if not ("TCL_LIBRARY" in environ and "TK_LIBRARY" in environ):
         try:
-            tkinter.Tk()
+            tkinter.Tk().destroy()
         except tkinter.TclError:
             tk_dir = "tcl" if platform.system() == "Windows" else "lib"
             tk_path = Path(base_prefix) / tk_dir
@@ -29,7 +29,7 @@ class App(tk.Tk):
         super().__init__()
 
         self.title("FVDSR SEPA file generator")
-        self.geometry("500x240")
+        # Keine feste Höhe: das Fenster wächst mit, wenn ein Pfad umbricht.
         self.minsize(500, 200)
 
         self.columnconfigure(0, weight=1)
@@ -43,19 +43,29 @@ class App(tk.Tk):
         # --- REIHE 1: Datei öffnen ---
         file_frame = ttk.Frame(main_frame)
         file_frame.grid(row=0, column=0, sticky="ew", pady=(0, 15))
-        file_frame.columnconfigure(0, weight=1)
+        file_frame.columnconfigure(1, weight=1)
 
+        # Je Datei: Button mit Häkchen daneben, darunter der Pfad. Der Pfad
+        # bricht an der Fensterbreite um, statt die Buttons zu verdrängen.
         self.file_path_var = tk.StringVar()
         self.member_file_check_icon = tk.StringVar()
-        ttk.Button(file_frame, text="Mitgliederdatei auswählen", command=self.open_file_dialog).grid(row=0, column=0)
-        ttk.Label(file_frame, textvariable=self.file_path_var).grid(row=0, column=1, sticky="w")
-        ttk.Label(file_frame, textvariable=self.member_file_check_icon).grid(row=0, column=2, sticky="w")
+        ttk.Button(file_frame, text="Mitgliederdatei auswählen", command=self.open_file_dialog).grid(row=0, column=0, sticky="ew")
+        ttk.Label(file_frame, textvariable=self.member_file_check_icon).grid(row=0, column=1, sticky="w", padx=(5, 0))
+        member_path = ttk.Label(file_frame, textvariable=self.file_path_var)
+        member_path.grid(row=1, column=0, columnspan=2, sticky="w", pady=(2, 10))
 
         self.out_path_var = tk.StringVar()
         self.out_path_check_icon = tk.StringVar()
-        ttk.Button(file_frame, text="Ausgabeordner auswählen", command=self.choose_out_path_dialog).grid(row=1, column=0)
-        ttk.Label(file_frame, textvariable=self.out_path_var).grid(row=1, column=1, sticky="w")
-        ttk.Label(file_frame, textvariable=self.out_path_check_icon).grid(row=1, column=3, sticky="w")
+        ttk.Button(file_frame, text="Ausgabeordner auswählen", command=self.choose_out_path_dialog).grid(row=2, column=0, sticky="ew")
+        ttk.Label(file_frame, textvariable=self.out_path_check_icon).grid(row=2, column=1, sticky="w", padx=(5, 0))
+        out_path = ttk.Label(file_frame, textvariable=self.out_path_var)
+        out_path.grid(row=3, column=0, columnspan=2, sticky="w", pady=(2, 0))
+
+        def wrap_paths(event):
+            for label in (member_path, out_path):
+                label.configure(wraplength=event.width)
+
+        file_frame.bind("<Configure>", wrap_paths)
 
         # --- NEUE REIHE 2: Freitext & Datum ---
         middle_frame = ttk.Frame(main_frame)
@@ -93,7 +103,7 @@ class App(tk.Tk):
                 if _check_member_file(path):
                     self.member_file_check_icon.set("✅")
                 else:
-                    self.member_file_check_icon("⚠️")
+                    self.member_file_check_icon.set("⚠️")
             else:
                 raise ValueError(f"File not found: {path}")
 
@@ -117,11 +127,14 @@ class App(tk.Tk):
         
         try:
             sepa_doc = sepa_from_file(ausgewaehlte_datei, descr, collection_date)
-        except BaseException as err:
+            ofp.write_text(sepa_doc)
+        except Exception as err:
             print(err.args)
-            tkinter.messagebox.showerror("ERRRRRRROR", "Could not create SEPA document.")
+            messagebox.showerror(
+                "Fehler", f"SEPA-Datei konnte nicht erstellt werden:\n{err}"
+            )
+            return  # Fenster offen lassen, damit man es korrigieren kann
 
-        ofp.write_text(sepa_doc)
         self.destroy()  # Schließt das Fenster nach dem Klick (optional)
 
     def on_cancel(self):
@@ -135,7 +148,7 @@ def _check_member_file(path: str | Path):
         _ = pd.read_csv(path)
         print("FIle OK")
         return True
-    except IOError as err:
+    except (OSError, ValueError):
         print("File fucked")
         return False
 
