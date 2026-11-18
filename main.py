@@ -1,6 +1,11 @@
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+from tkinter import font as tkfont
 import pandas as pd
+
+from decimal import Decimal
+import subprocess
+import xml.etree.ElementTree as ET
 
 from datetime import datetime, date
 import tkinter
@@ -36,10 +41,23 @@ class App(tk.Tk):
         self.rowconfigure(0, weight=1)
 
         # Haupt-Frame für Abstände (Padding)
-        main_frame = ttk.Frame(self, padding="20")
-        main_frame.grid(row=0, column=0, sticky="nsew")
-        main_frame.columnconfigure(0, weight=1)
-    
+        self.main_frame = ttk.Frame(self, padding="20")
+        self.main_frame.grid(row=0, column=0, sticky="nsew")
+        self.main_frame.columnconfigure(0, weight=1)
+
+        self.heading_font = tkfont.nametofont("TkDefaultFont").copy()
+        self.heading_font.configure(weight="bold")
+
+        # Drei Ansichten im selben Fenster: Formular -> Prüfen -> Ergebnis.
+        # Es ist immer nur eine davon sichtbar (siehe _show_view).
+        self.form_view = ttk.Frame(self.main_frame)
+        self.form_view.grid(row=0, column=0, sticky="nsew")
+        self.form_view.columnconfigure(0, weight=1)
+        main_frame = self.form_view
+
+        # Erzeugtes Dokument und Zielpfad zwischen "Prüfen" und "Erstellen"
+        self._pending: tuple[str, Path] | None = None
+
         # --- REIHE 1: Datei öffnen ---
         file_frame = ttk.Frame(main_frame)
         file_frame.grid(row=0, column=0, sticky="ew", pady=(0, 15))
@@ -90,6 +108,59 @@ class App(tk.Tk):
         ttk.Button(button_frame, text="Abbrechen", command=self.destroy).grid(row=0, column=0, padx=(0, 5))
         ttk.Button(button_frame, text="OK", command=self.on_ok).grid(row=0, column=1)
 
+        # --- Ansicht "Prüfen" ---
+        self.confirm_view, self.confirm_details = self._make_summary_view(
+            "Bitte prüfen, bevor die Datei erstellt wird:",
+            [("Zurück", self.show_form), ("Datei erstellen", self.on_confirm)],
+        )
+
+        # --- Ansicht "Ergebnis" ---
+        reveal_label = "Im Finder zeigen" if platform.system() == "Darwin" else "Ordner öffnen"
+        self.result_view, self.result_details = self._make_summary_view(
+            "✅  SEPA-Datei erstellt",
+            [
+                (reveal_label, self.on_reveal),
+                ("Neue Datei", self.on_new_file),
+                ("Schließen", self.destroy),
+            ],
+        )
+
+    def _make_summary_view(self, title, buttons):
+        """Erzeugt eine (versteckte) Ansicht mit Überschrift, Detailzeilen und Buttons."""
+        view = ttk.Frame(self.main_frame)
+        view.grid(row=0, column=0, sticky="nsew")
+        view.columnconfigure(0, weight=1)
+
+        ttk.Label(view, text=title, font=self.heading_font).grid(row=0, column=0, sticky="w", pady=(0, 10))
+
+        details = ttk.Frame(view)
+        details.grid(row=1, column=0, sticky="ew", pady=(0, 20))
+        details.columnconfigure(1, weight=1)
+
+        button_frame = ttk.Frame(view)
+        button_frame.grid(row=2, column=0, sticky="e")
+        for i, (text, command) in enumerate(buttons):
+            ttk.Button(button_frame, text=text, command=command).grid(row=0, column=i, padx=(0 if i == 0 else 5, 0))
+
+        view.grid_remove()
+        return view, details
+
+    def _fill_details(self, details, rows):
+        for child in details.winfo_children():
+            child.destroy()
+        for i, (key, value) in enumerate(rows):
+            ttk.Label(details, text=f"{key}:").grid(row=i, column=0, sticky="nw", padx=(0, 15), pady=2)
+            ttk.Label(details, text=value, wraplength=400).grid(row=i, column=1, sticky="w", pady=2)
+
+    def _show_view(self, view):
+        for v in (self.form_view, self.confirm_view, self.result_view):
+            v.grid_remove()
+        view.grid()
+
+    def show_form(self):
+        self._pending = None
+        self._show_view(self.form_view)
+
     def open_file_dialog(self):
         """Öffnet den Windows/Mac/Linux-Dateidialog und schreibt den Pfad ins Feld."""
         file_path = filedialog.askopenfilename(
@@ -118,16 +189,27 @@ class App(tk.Tk):
         self.out_path_check_icon.set("✅")
 
     def on_ok(self):
-        """Wird aufgerufen, wenn 'OK' geklickt wird."""
+        """Erzeugt das SEPA-Dokument im Speicher und zeigt die Ansicht 'Prüfen'."""
         ausgewaehlte_datei = self.file_path_var.get()
-        ofp = Path(self.out_path_var.get())
-        collection_date = date.strptime(self.date_var.get(), "%d.%m.%Y").strftime('%Y-%m-%d')
-        descr = self.description_var.get()
-        print(collection_date, descr)
-        
+        out_file = self.out_path_var.get()
+        if not ausgewaehlte_datei:
+            messagebox.showerror("Fehler", "Bitte eine Mitgliederdatei auswählen.")
+            return
+        if not out_file:
+            messagebox.showerror("Fehler", "Bitte eine Ausgabedatei auswählen.")
+            return
+
+        date_str = self.date_var.get().strip()
         try:
-            sepa_doc = sepa_from_file(ausgewaehlte_datei, descr, collection_date)
-            ofp.write_text(sepa_doc)
+            collection_date = date.strptime(date_str, "%d.%m.%Y")
+        except ValueError:
+            messagebox.showerror("Fehler", f"Ungültiges Datum: „{date_str}“\nBitte im Format TT.MM.JJJJ eingeben.")
+            return
+        descr = self.description_var.get()
+
+        try:
+            sepa_doc = sepa_from_file(ausgewaehlte_datei, descr, collection_date.strftime('%Y-%m-%d'))
+            n_members, total = _summarize(sepa_doc)
         except Exception as err:
             print(err.args)
             messagebox.showerror(
@@ -135,12 +217,77 @@ class App(tk.Tk):
             )
             return  # Fenster offen lassen, damit man es korrigieren kann
 
-        self.destroy()  # Schließt das Fenster nach dem Klick (optional)
+        self._pending = (sepa_doc, Path(out_file))
+        self._summary_rows = [
+            ("Mitglieder", str(n_members)),
+            ("Gesamtbetrag", _format_eur(total)),
+            ("Betreff", descr or "—"),
+            ("Ausführungsdatum", collection_date.strftime("%d.%m.%Y")),
+            ("Datei", out_file),
+        ]
+        self._fill_details(self.confirm_details, self._summary_rows)
+        self._show_view(self.confirm_view)
+
+    def on_confirm(self):
+        """Schreibt das geprüfte Dokument und zeigt die Ansicht 'Ergebnis'."""
+        if self._pending is None:
+            return
+        sepa_doc, ofp = self._pending
+        try:
+            ofp.write_text(sepa_doc, encoding="utf-8")
+        except OSError as err:
+            messagebox.showerror("Fehler", f"Datei konnte nicht geschrieben werden:\n{err}")
+            return
+
+        self._written_path = ofp
+        self._pending = None
+        self._fill_details(self.result_details, self._summary_rows)
+        self._show_view(self.result_view)
+
+    def on_reveal(self):
+        try:
+            _reveal_in_file_manager(self._written_path)
+        except OSError as err:
+            messagebox.showerror("Fehler", f"Ordner konnte nicht geöffnet werden:\n{err}")
+
+    def on_new_file(self):
+        """Zurück zum Formular. Mitgliederdatei, Datum und Betreff bleiben,
+        die Ausgabedatei muss neu gewählt werden (kein versehentliches Überschreiben)."""
+        self.out_path_var.set("")
+        self.out_path_check_icon.set("")
+        self.show_form()
 
     def on_cancel(self):
         """Wird aufgerufen, wenn 'Cancel' geklickt wird."""
         print("Abgebrochen.")
         self.destroy()
+
+def _summarize(sepa_doc: str) -> tuple[int, Decimal]:
+    """Anzahl Lastschriften und Gesamtsumme aus dem Gruppen-Header (GrpHdr).
+
+    Das sind dieselben Werte, die die Bank beim Hochladen anzeigt.
+    Pro Mitglied wird genau eine Lastschrift erzeugt.
+    """
+    root = ET.fromstring(sepa_doc)
+    header = root.find(".//{*}GrpHdr")
+    return int(header.findtext("{*}NbOfTxs")), Decimal(header.findtext("{*}CtrlSum"))
+
+
+def _format_eur(amount: Decimal) -> str:
+    """3150.5 -> '3.150,50 €'"""
+    s = f"{amount:,.2f}"
+    return s.replace(",", "_").replace(".", ",").replace("_", ".") + " €"
+
+
+def _reveal_in_file_manager(path: Path):
+    system = platform.system()
+    if system == "Darwin":
+        subprocess.Popen(["open", "-R", str(path)])
+    elif system == "Windows":
+        subprocess.Popen(["explorer", f"/select,{path}"])
+    else:
+        subprocess.Popen(["xdg-open", str(path.parent)])
+
 
 def _check_member_file(path: str | Path):
     path = Path(path)

@@ -2,7 +2,8 @@
 
 ``SepaGen --smoke-test OUTPUT_DIR`` checks a built app without anyone
 clicking: it opens the window hidden, loads a synthetic member export,
-writes the SEPA file into ``OUTPUT_DIR`` and exits with status 0, or 1 with
+goes through OK and "Datei erstellen", writes the SEPA file into
+``OUTPUT_DIR`` and exits with status 0, or 1 with
 the traceback in ``OUTPUT_DIR/smoke-test.log``. The app build workflow runs
 it on every build, because a frozen app can miss modules or data files that
 the source tree has.
@@ -50,7 +51,14 @@ def smoke_test(output_dir: str) -> int:
         app.out_path_var.set(str(sepa_file))
         app.date_var.set("01.12.2026")
         app.description_var.set("Mitgliedsbeitrag 2026")
-        app.on_ok()  # writes the file and closes the window
+        app.on_ok()  # builds the document and shows the check view
+        if sepa_file.exists():
+            raise RuntimeError("file written before confirmation")
+        shown = dict(app._summary_rows)
+        if shown["Mitglieder"] != str(SMOKE_TEST_DEBITS):
+            raise RuntimeError(f"check view shows {shown['Mitglieder']} members")
+        app.on_confirm()  # writes the file and shows the result view
+        app.destroy()
 
         debits = [
             element
